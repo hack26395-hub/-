@@ -1,5 +1,6 @@
 import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib
 import json
 import os
 import tempfile
@@ -8,7 +9,17 @@ import time
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
 
-import main_2 as core
+
+def _load_core():
+    for name in ("main", "main_2"):
+        try:
+            return importlib.import_module(name)
+        except ModuleNotFoundError:
+            continue
+    raise ModuleNotFoundError("لم يتم العثور على main.py أو main_2.py")
+
+
+core = _load_core()
 
 BOT_TOKEN = os.getenv(
     "BOT_TOKEN",
@@ -37,15 +48,14 @@ def start_health_server() -> None:
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message:
         return
-    msg = (
+    await update.message.reply_text(
         "أهلًا بك في بوت توليد الحسابات.\n\n"
-        "الأوامر المتاحة:\n"
-        "• /regions — عرض المناطق المتاحة\n"
+        "الأوامر:\n"
+        "• /regions — عرض المناطق\n"
+        "• /status — حالة النسخة\n"
         "• /gen <REGION> <COUNT> [NAME_PREFIX] [PASS_PREFIX]\n"
-        "  مثال: /gen ME 5 RIS RIS\n"
-        "• /status — حالة التهيئة الحالية"
+        "  مثال: /gen ME 2 RIS RIS"
     )
-    await update.message.reply_text(msg)
 
 
 async def regions_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -61,7 +71,8 @@ async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await update.message.reply_text(
         f"الحالة: {'جاهز' if ready else 'غير مهيأ'}\n"
         f"Version: {core.CLIENT_VERSION}\n"
-        f"Release: {core.RELEASE_VERSION}"
+        f"Release: {core.RELEASE_VERSION}\n"
+        f"DEBUG: {core.settings.DEBUG}"
     )
 
 
@@ -70,7 +81,7 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     args = context.args or []
     if len(args) < 2:
-        await update.message.reply_text("الاستخدام الصحيح:\n/gen ME 5 RIS RIS")
+        await update.message.reply_text("الاستخدام الصحيح:\n/gen ME 2 RIS RIS")
         return
 
     region_raw = args[0].upper()
@@ -89,14 +100,14 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text("العدد يجب أن يكون رقمًا صحيحًا.")
         return
 
-    name_prefix = args[2] if len(args) >= 3 else core.DEFAULT_NAME_PREFIX
-    pass_prefix = args[3] if len(args) >= 4 else core.DEFAULT_PASS_PREFIX
+    name_prefix = args[2] if len(args) >= 3 else getattr(core, "DEFAULT_NAME_PREFIX", "RIS")
+    pass_prefix = args[3] if len(args) >= 4 else getattr(core, "DEFAULT_PASS_PREFIX", "RIS")
 
     is_ghost = region_raw == "GHOST"
     region = "BR" if is_ghost else region_raw
 
     if JOB_LOCK.locked():
-        await update.message.reply_text("يوجد طلب توليد قيد التنفيذ حاليًا، انتظر قليلًا.")
+        await update.message.reply_text("يوجد طلب توليد قيد التنفيذ حاليًا.")
         return
 
     async with JOB_LOCK:
@@ -105,7 +116,8 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
 
         core.settings.EXIT_FLAG = False
-        core.settings.ACTIVATE_ON_RUN = True
+        core.settings.DEBUG = True
+        core.settings.ACTIVATE_ON_RUN = False
         core.set_proxy_mode(False)
 
         if not core.ensure_login_config():
@@ -116,20 +128,34 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         start_ts = time.time()
         generated: list[dict] = []
         rare_count = 0
+        errors: list[str] = []
         attempts = 0
-        max_attempts = count * 6
-        sem = asyncio.Semaphore(5)
+        max_attempts = count * 4
+        sem = asyncio.Semaphore(3)
 
         async def _one(idx: int) -> None:
             nonlocal rare_count
             async with sem:
                 if core.settings.EXIT_FLAG or len(generated) >= count:
                     return
-                acc = await core.create_account(
-                    region, name_prefix, pass_prefix, is_ghost=is_ghost
-                )
-                if not acc:
+                try:
+                    acc = await core.create_account(
+                        region, name_prefix, pass_prefix, is_ghost=is_ghost
+                    )
+                except Exception as exc:
+                    err = f"#{idx} create_account: {type(exc).__name__}: {exc}"
+                    print(err, flush=True)
+                    if len(errors) < 5:
+                        errors.append(err)
                     return
+
+                if not acc:
+                    err = f"#{idx} create_account returned None"
+                    print(err, flush=True)
+                    if len(errors) < 5:
+                        errors.append(err)
+                    return
+
                 acc["thread_id"] = idx
                 is_rare, rtype, reason, score = core.check_account_rarity(acc)
                 if is_rare:
@@ -158,7 +184,7 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 )
 
         while len(generated) < count and attempts < max_attempts:
-            batch_size = min(5, count - len(generated))
+            batch_size = min(3, count - len(generated))
             tasks = [
                 asyncio.create_task(_one(attempts + i + 1))
                 for i in range(batch_size)
@@ -175,6 +201,8 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"• النادرة: {rare_count}\n"
             f"• الوقت: {elapsed:.1f}s"
         )
+        if not generated and errors:
+            summary += "\n• آخر خطأ (راجع Logs):\n" + "\n".join(errors[:3])
         await status_msg.edit_text(summary)
 
         if generated:
@@ -201,6 +229,7 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 def main() -> None:
+    core.settings.DEBUG = True
     start_health_server()
     app = ApplicationBuilder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
@@ -212,4 +241,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-    
