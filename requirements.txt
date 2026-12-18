@@ -1,0 +1,8 @@
+python-telegram-bot>=20.0
+httpx
+pycryptodome
+google-play-scraper
+psutil
+rich
+urllib3
+pysocks
