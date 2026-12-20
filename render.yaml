@@ -1,0 +1,15 @@
+services:
+  - type: worker
+    name: squad-level-watcher
+    env: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    envVars:
+      - key: TG_BOT_TOKEN
+        value: 9032348126:AAGedKngSVzWKAE4qpHJHy295CYsddeAOBg
+      - key: TOTAL_ACCOUNTS
+        value: "100"
+      - key: SQUAD_SIZE
+        value: "4"
+      - key: TARGET_LEVEL
+        value: "10"
