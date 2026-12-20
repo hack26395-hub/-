@@ -6,10 +6,21 @@ services:
     startCommand: python bot.py
     envVars:
       - key: TG_BOT_TOKEN
-        value: 9032348126:AAGedKngSVzWKAE4qpHJHy295CYsddeAOBg
+        value: "9032348126:AAGedKngSVzWKAE4qpHJHy295CYsddeAOBg"
+      - key: TG_ALLOWED_CHAT_ID
+        value: "8990830367"
+      - key: DATA_DIR
+        value: "data"
+      - key: ACCOUNTS_FILE
+        value: "data/accounts.json"
+      - key: STATE_FILE
+        value: "data/squad_state.json"
       - key: TOTAL_ACCOUNTS
         value: "100"
       - key: SQUAD_SIZE
         value: "4"
       - key: TARGET_LEVEL
         value: "10"
+      - key: MAX_CONCURRENT_SQUADS
+        value: "2"
+        
